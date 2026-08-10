@@ -10,7 +10,7 @@ export default defineConfig(({ mode }) => {
       proxy: {
         // All /api/* calls forwarded to FastAPI backend
         "/api": {
-          target:       env.VITE_BACKEND_URL || "http://localhost:8000",
+          target:       env.VITE_BACKEND_URL || "http://127.0.0.1:8000",
           changeOrigin: true,
         },
       },

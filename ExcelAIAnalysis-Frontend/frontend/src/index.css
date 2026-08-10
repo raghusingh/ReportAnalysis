@@ -205,3 +205,52 @@ select option {
   background: var(--bg-card);
   color: var(--text-primary);
 }
+
+/* ── Printing ────────────────────────────────────────────────────────── */
+@media print {
+  header,
+  nav,
+  button,
+  select,
+  a,
+  span.spinner,
+  .pulse-dot,
+  div[style*="position: absolute"] {
+    display: none !important;
+  }
+
+  body, html {
+    background: #fff !important;
+    color: #000 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  main,
+  div[style*="overflowY"],
+  div[style*="overflow-y"] {
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    width: 100% !important;
+  }
+
+  .card {
+    border: 1px solid #ccc !important;
+    box-shadow: none !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+    margin-bottom: 20px !important;
+    background: #fff !important;
+  }
+
+  svg {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+}

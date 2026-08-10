@@ -93,6 +93,14 @@ def _latest_period_row(df: pd.DataFrame) -> Optional[pd.Series]:
     return None
 
 
+def _find_sheet(sheets: dict[str, pd.DataFrame], keywords: list[str]) -> pd.DataFrame:
+    for kw in keywords:
+        for sname, df in sheets.items():
+            if kw.lower() in sname.lower():
+                return df
+    return pd.DataFrame()
+
+
 def build_dashboard_data(file_bytes: bytes) -> dict:
     """
     Parse the Excel file and return the full dashboard data structure:
@@ -110,21 +118,55 @@ def build_dashboard_data(file_bytes: bytes) -> dict:
     """
     sheets = pd.read_excel(io.BytesIO(file_bytes), sheet_name=None)
 
-    dash = sheets.get(SHEET_DASHBOARD, pd.DataFrame())
-    team = sheets.get(SHEET_TEAM,      pd.DataFrame())
-    dev  = sheets.get(SHEET_DEV,       pd.DataFrame())
-    qual = sheets.get(SHEET_QUALITY,   pd.DataFrame())
+    dash = _find_sheet(sheets, [SHEET_DASHBOARD, "Dashboard"])
+    team = _find_sheet(sheets, [SHEET_TEAM, "TeamCount", "Team"])
+    dev  = _find_sheet(sheets, [SHEET_DEV, "Develop"])
+    qual = _find_sheet(sheets, [SHEET_QUALITY, "Quality"])
 
     # Coerce numeric columns
-    if not dev.empty:
+    if not dev.empty and "SprintVelocity" in dev.columns:
         dev["SprintVelocity"] = pd.to_numeric(dev["SprintVelocity"], errors="coerce")
     for col in ["TotalLoggedDefects", "TotalClosedDefects", "TotalProductionDefects"]:
         if not qual.empty and col in qual.columns:
             qual[col] = pd.to_numeric(qual[col], errors="coerce").fillna(0)
 
+    # Build dynamic project metadata if Account Details or PortfolioProject sheet is present
+    acc_df = _find_sheet(sheets, ["Account Details", "PortfolioProjectMaster", "PortfolioProject"])
+    if not acc_df.empty and PID in acc_df.columns:
+        active_meta = {}
+        for _, row in acc_df.iterrows():
+            try:
+                pid = int(row[PID])
+                sub_name = str(row.get("SubProjectName") or row.get("name") or f"Project {pid}")
+                port_name = str(row.get("PortfolioName") or row.get("portfolio") or "General")
+                acc_name = str(row.get("Account") or row.get("account") or "General")
+                active_meta[pid] = {
+                    "name": sub_name,
+                    "portfolio": port_name,
+                    "account": acc_name,
+                }
+            except Exception:
+                pass
+    else:
+        active_meta = dict(PROJECT_META)
+
+    # Discover any unmapped PIDs from data sheets
+    all_pids = set()
+    for df_item in [dash, team, dev, qual]:
+        if not df_item.empty and PID in df_item.columns:
+            all_pids.update(df_item[PID].dropna().unique().astype(int))
+
+    for pid in all_pids:
+        if pid not in active_meta:
+            active_meta[pid] = {
+                "name": f"Project {pid}",
+                "portfolio": "General",
+                "account": "General",
+            }
+
     # Build account → portfolio → [project_id] index
     acc_port_map: dict[str, dict[str, list[int]]] = {}
-    for pid, meta in PROJECT_META.items():
+    for pid, meta in active_meta.items():
         acc_port_map \
             .setdefault(meta["account"], {}) \
             .setdefault(meta["portfolio"], []) \
@@ -133,21 +175,21 @@ def build_dashboard_data(file_bytes: bytes) -> dict:
     result: dict = {}
 
     for acc, portfolios in acc_port_map.items():
-        result[acc] = {}
+        acc_result = {}
 
         for port, pids in portfolios.items():
             # ── Team (latest period with data) ────────────────────────────
             t = team[team[PID].isin(pids)] if not team.empty else pd.DataFrame()
             row = _latest_period_row(t) if not t.empty else None
-            onsite   = int(row["Onsite"])   if row is not None else 0
-            offshore = int(row["Offshore"]) if row is not None else 0
-            total_hc = int(row["Total"])    if row is not None else 0
+            onsite   = int(row["Onsite"])   if row is not None and "Onsite" in row else 0
+            offshore = int(row["Offshore"]) if row is not None and "Offshore" in row else 0
+            total_hc = int(row["Total"])    if row is not None and "Total" in row else 0
 
             # ── Velocity trend ────────────────────────────────────────────
             d = dev[dev[PID].isin(pids)] if not dev.empty else pd.DataFrame()
             vel_trend = []
             for p in PERIOD_ORDER:
-                vals = d[d["Period"] == p]["SprintVelocity"].dropna() if not d.empty else pd.Series()
+                vals = d[d["Period"] == p]["SprintVelocity"].dropna() if not d.empty and "Period" in d.columns else pd.Series()
                 if not vals.empty:
                     vel_trend.append({
                         "period": PERIOD_LABEL[p],
@@ -158,7 +200,7 @@ def build_dashboard_data(file_bytes: bytes) -> dict:
             q = qual[qual[PID].isin(pids)] if not qual.empty else pd.DataFrame()
             def_trend = []
             for p in PERIOD_ORDER:
-                sub = q[q["Period"] == p] if not q.empty else pd.DataFrame()
+                sub = q[q["Period"] == p] if not q.empty and "Period" in q.columns else pd.DataFrame()
                 if not sub.empty and sub["TotalLoggedDefects"].sum() > 0:
                     def_trend.append({
                         "period": PERIOD_LABEL[p],
@@ -175,37 +217,34 @@ def build_dashboard_data(file_bytes: bytes) -> dict:
             sub_rag = []
             for pid in pids:
                 d_pid = dash[dash[PID] == pid] if not dash.empty else pd.DataFrame()
-                if d_pid.empty:
-                    continue
-                latest = _latest_period_row(d_pid)
-                if latest is None:
-                    continue
+                latest = _latest_period_row(d_pid) if not d_pid.empty else None
 
-                remark = str(latest.get("Remarks", ""))
+                remark = str(latest.get("Remarks", "")) if latest is not None else ""
                 if remark.lower() in ("nan", "none", ""):
                     remark = ""
 
                 # Per-sub team
                 t_sub = team[team[PID] == pid] if not team.empty else pd.DataFrame()
-                sub_row = _latest_period_row(t_sub)
-                sp_on  = int(sub_row["Onsite"])   if sub_row is not None else 0
-                sp_off = int(sub_row["Offshore"]) if sub_row is not None else 0
-                sp_tot = int(sub_row["Total"])    if sub_row is not None else 0
+                sub_row = _latest_period_row(t_sub) if not t_sub.empty else None
+                sp_on  = int(sub_row["Onsite"])   if sub_row is not None and "Onsite" in sub_row else 0
+                sp_off = int(sub_row["Offshore"]) if sub_row is not None and "Offshore" in sub_row else 0
+                sp_tot = int(sub_row["Total"])    if sub_row is not None and "Total" in sub_row else 0
 
                 # Per-sub velocity
                 d_sub = dev[dev[PID] == pid] if not dev.empty else pd.DataFrame()
-                if not d_sub.empty:
+                if not d_sub.empty and "SprintVelocity" in d_sub.columns:
                     avg_v = d_sub["SprintVelocity"].mean()
                     avg_v_val = round(float(avg_v), 1) if pd.notna(avg_v) else None
                 else:
                     avg_v_val = None
 
                 sub_rag.append({
-                    "name":   PROJECT_META[pid]["name"],
-                    "ov":     str(latest.get("Status",          "N/A")),
-                    "del":    str(latest.get("DeliveryStatus",  "N/A")),
-                    "qual":   str(latest.get("QualityStatus",   "N/A")),
-                    "fin":    str(latest.get("FinancialsStatus","N/A")),
+                    "id":     pid,
+                    "name":   active_meta[pid]["name"],
+                    "ov":     str(latest.get("Status",          "N/A")) if latest is not None else "N/A",
+                    "del":    str(latest.get("DeliveryStatus",  "N/A")) if latest is not None else "N/A",
+                    "qual":   str(latest.get("QualityStatus",   "N/A")) if latest is not None else "N/A",
+                    "fin":    str(latest.get("FinancialsStatus","N/A")) if latest is not None else "N/A",
                     "remark": remark,
                     "on":     sp_on,
                     "off":    sp_off,
@@ -221,7 +260,7 @@ def build_dashboard_data(file_bytes: bytes) -> dict:
                     continue
                 proj_trend = []
                 for p in PERIOD_ORDER:
-                    vals = d_pid[d_pid["Period"] == p]["SprintVelocity"].dropna()
+                    vals = d_pid[d_pid["Period"] == p]["SprintVelocity"].dropna() if "Period" in d_pid.columns and "SprintVelocity" in d_pid.columns else pd.Series()
                     if not vals.empty:
                         proj_trend.append({
                             "period": PERIOD_LABEL[p],
@@ -229,11 +268,48 @@ def build_dashboard_data(file_bytes: bytes) -> dict:
                         })
                 if proj_trend:
                     vel_by_project.append({
-                        "name":  PROJECT_META[pid]["name"],
+                        "name":  active_meta[pid]["name"],
                         "trend": proj_trend,
                     })
 
-            result[acc][port] = {
+            # Per-project defect trends
+            def_by_project = []
+            for pid in pids:
+                q_pid = qual[qual[PID] == pid] if not qual.empty else pd.DataFrame()
+                if q_pid.empty:
+                    continue
+                proj_trend = []
+                for p in PERIOD_ORDER:
+                    sub = q_pid[q_pid["Period"] == p] if "Period" in q_pid.columns else pd.DataFrame()
+                    if not sub.empty and sub["TotalLoggedDefects"].sum() > 0:
+                        proj_trend.append({
+                            "period": PERIOD_LABEL[p],
+                            "logged": int(sub["TotalLoggedDefects"].sum()),
+                            "closed": int(sub["TotalClosedDefects"].sum()),
+                            "prod":   int(sub["TotalProductionDefects"].sum()),
+                        })
+                if proj_trend:
+                    def_by_project.append({
+                        "name":  active_meta[pid]["name"],
+                        "trend": proj_trend,
+                    })
+
+            # ── Team trend ────────────────────────────────────────────────
+            team_trend = []
+            for p in PERIOD_ORDER:
+                sub = t[t["Period"] == p] if not t.empty and "Period" in t.columns else pd.DataFrame()
+                if not sub.empty:
+                    ons = int(sub["Onsite"].sum()) if "Onsite" in sub.columns else 0
+                    offs = int(sub["Offshore"].sum()) if "Offshore" in sub.columns else 0
+                    tot = int(sub["Total"].sum()) if "Total" in sub.columns else 0
+                    team_trend.append({
+                        "period": PERIOD_LABEL[p],
+                        "onsite": ons,
+                        "offshore": offs,
+                        "total": tot
+                    })
+
+            acc_result[port] = {
                 "onsite":          onsite,
                 "offshore":        offshore,
                 "total":           total_hc,
@@ -241,8 +317,13 @@ def build_dashboard_data(file_bytes: bytes) -> dict:
                 "vel_trend":       vel_trend,
                 "vel_by_project":  vel_by_project,
                 "def_trend":       def_trend,
+                "def_by_project":  def_by_project,
                 "sub_rag":         sub_rag,
+                "team_trend":      team_trend,
             }
+
+        if acc_result:
+            result[acc] = acc_result
 
     return result
 

@@ -1,21 +1,23 @@
 // ── Dashboard data shapes ─────────────────────────────────────────────────
 
 export interface SubRAG {
+  id:     number;
   name:   string;
-  ov:     string;    // Overall RAG
-  del:    string;    // Delivery RAG
-  qual:   string;    // Quality RAG
-  fin:    string;    // Financials RAG
+  ov:     string;
+  del:    string;
+  qual:   string;
+  fin:    string;
   remark: string;
-  on:     number;    // Onsite headcount
-  off:    number;    // Offshore headcount
-  tot:    number;    // Total headcount
-  vel:    number | null; // Avg velocity %
+  on:     number;
+  off:    number;
+  tot:    number;
+  vel:    number | null;
 }
 
-export interface VelPoint  { period: string; v: number }
-export interface DefPoint  { period: string; logged: number; closed: number; prod: number }
+export interface VelPoint   { period: string; v: number }
+export interface DefPoint   { period: string; logged: number; closed: number; prod: number }
 export interface VelProject { name: string; trend: VelPoint[] }
+export interface DefProject { name: string; trend: DefPoint[] }
 
 export interface PortfolioData {
   onsite:          number;
@@ -25,19 +27,29 @@ export interface PortfolioData {
   vel_trend:       VelPoint[];
   vel_by_project:  VelProject[];
   def_trend:       DefPoint[];
+  def_by_project:  DefProject[];
   sub_rag:         SubRAG[];
+  team_trend?:     any[];
 }
 
 export type DashboardData = Record<string, Record<string, PortfolioData>>;
 
 // ── Panel layout ──────────────────────────────────────────────────────────
 
-export type PanelId   = "velocity" | "defects" | "remarks" | "rag";
+export type PanelId =
+  | "velocity"
+  | "defects"
+  | "remarks"
+  | "rag"
+  | "heatmap"
+  | "team";
+
 export type ChartType = "line" | "bar" | "area" | "scatter" | "radar" | "pie" | "donut";
 
 export interface PanelState {
-  id:         PanelId;
-  chartType?: ChartType;
+  id:          PanelId;
+  chartType?:  ChartType;
+  visible?:    boolean;   // NEW — controls add/remove
 }
 
 // ── AI dashboard command ──────────────────────────────────────────────────
@@ -60,6 +72,7 @@ export interface DashboardCommand {
   ppt_error?:      string;
   filtered_chart?: FilteredChart;
   filter_months?:  string[];
+  period?:         string;
   reply:           string;
   error?:          string | null;
 }

@@ -70,6 +70,33 @@ export async function uploadFile(file: File) {
   return r.json();
 }
 
+export async function uploadDynamicFile(file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  const r = await fetch(`${API}/dynamic/upload`, {
+    method:  "POST",
+    headers: sessionHeaders(),
+    body:    form,
+  });
+  if (!r.ok) {
+    const b = await r.json().catch(() => ({})) as { detail?: string };
+    throw new Error(b.detail ?? `HTTP ${r.status}`);
+  }
+  return r.json();
+}
+
+export async function loadDynamicFromDB() {
+  const r = await fetch(`${API}/dynamic/db-load`, {
+    method:  "POST",
+    headers: sessionHeaders(),
+  });
+  if (!r.ok) {
+    const b = await r.json().catch(() => ({})) as { detail?: string };
+    throw new Error(b.detail ?? `HTTP ${r.status}`);
+  }
+  return r.json();
+}
+
 // ── POST helper ───────────────────────────────────────────────────────────
 
 export async function post<T>(endpoint: string, body: unknown): Promise<T> {

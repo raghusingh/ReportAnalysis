@@ -99,7 +99,7 @@ function Bubble({ msg }: { msg: ChatMessage }) {
 }
 
 // ── Main DataChatPanel component ──────────────────────────────────────────
-export function DataChatPanel() {
+export function DataChatPanel({ onCollapse }: { onCollapse?: () => void }) {
   const [messages, setMessages] = useState<ChatMessage[]>([{
     id:   "0",
     role: "assistant",
@@ -161,17 +161,29 @@ export function DataChatPanel() {
         padding: "12px 16px", flexShrink: 0,
         background: "linear-gradient(135deg, #0f1e36 0%, #162944 100%)",
         borderBottom: "1px solid rgba(255,255,255,.06)",
-        display: "flex", alignItems: "center", gap: 10,
+        display: "flex", alignItems: "center", justifyContent: "space-between",
       }}>
-        <div className="pulse-dot" />
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 600, color: "#e2eaf4" }}>
-            Data Analysis Chat
-          </div>
-          <div style={{ fontSize: 10, color: "#4d6b88" }}>
-            Free-form queries · Gemini AI · LangGraph · all Excel sheets
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div className="pulse-dot" />
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: "#e2eaf4" }}>
+              Data Analysis Chat
+            </div>
+            <div style={{ fontSize: 10, color: "#4d6b88" }}>
+              Free-form queries · Gemini AI · LangGraph · all Excel sheets
+            </div>
           </div>
         </div>
+        {onCollapse && (
+          <button onClick={onCollapse} title="Collapse Panel" style={{
+            border: "none", background: "transparent", color: "#8faabb", cursor: "pointer", fontSize: 15, fontWeight: "bold",
+            padding: "4px 8px", borderRadius: 4, transition: "color .15s"
+          }}
+          onMouseEnter={e => e.currentTarget.style.color = "#fff"}
+          onMouseLeave={e => e.currentTarget.style.color = "#8faabb"}>
+            ◂
+          </button>
+        )}
       </div>
 
       {/* Analysing progress bar */}

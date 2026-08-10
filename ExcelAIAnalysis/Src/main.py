@@ -24,9 +24,9 @@ from typing import Optional
 
 import pandas as pd
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, RedirectResponse
 from pydantic import BaseModel
 
 load_dotenv()
@@ -36,6 +36,12 @@ from Src.ai_engine    import run_dashboard_command, run_data_chat
 from Src.ppt_builder  import generate_pptx
 from Src.database import init_pool, is_connected, db_has_data, \
                          load_dashboard_from_db, upsert_from_excel
+from Src.dynamic_engine import (
+    generate_initial_dashboard_code,
+    refine_dashboard_code,
+    run_code_with_retry,
+    build_schema_description
+)
 
 try:
     from Src.database import build_sheets_from_db
@@ -83,6 +89,13 @@ def _require_data():
         raise HTTPException(400, "No data loaded. Upload Excel or load from DB first.")
 
 
+# ── Dynamic In-memory state ───────────────────────────────────────────────────
+_DYNAMIC_DASHBOARD_DATA: dict = {}
+_DYNAMIC_DASHBOARD_CODE: str = ""
+_DYNAMIC_DASHBOARD_SCHEMA: str = ""
+_DYNAMIC_DASHBOARD_SHEETS: dict[str, pd.DataFrame] = {}
+
+
 # ── Request / response models ─────────────────────────────────────────────────
 
 class LoginRequest(BaseModel):
@@ -97,6 +110,17 @@ class DashboardCommandRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+
+class DynamicCommandRequest(BaseModel):
+    message: str
+
+
+# ── Root Redirect ─────────────────────────────────────────────────────────────
+
+@app.get("/")
+async def root(request: Request):
+    host = request.headers.get("host", "127.0.0.1:8000").split(":")[0]
+    return RedirectResponse(url=f"http://{host}:5173")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -333,3 +357,156 @@ async def debug_sheets(sess: dict = Depends(require_session)):
 def _b64(data: bytes) -> str:
     import base64
     return base64.b64encode(data).decode()
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Dynamic AI Dashboard Endpoints
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+@app.post("/api/dynamic/upload")
+async def dynamic_upload(
+    file: UploadFile = File(...),
+    sess: dict = Depends(require_session),
+):
+    global _DYNAMIC_DASHBOARD_DATA, _DYNAMIC_DASHBOARD_CODE, _DYNAMIC_DASHBOARD_SCHEMA, _DYNAMIC_DASHBOARD_SHEETS
+    
+    filename = file.filename or "upload.xlsx"
+    if not filename.endswith((".xlsx", ".xls", ".csv")):
+        raise HTTPException(400, "Only .xlsx, .xls, and .csv files are supported for dynamic mode")
+    
+    contents = await file.read()
+    try:
+        # Load sheets
+        if filename.endswith(".csv"):
+            df = pd.read_csv(io.BytesIO(contents))
+            # Fallback to 'Sheet1' if single CSV
+            _DYNAMIC_DASHBOARD_SHEETS = {"Sheet1": df}
+        else:
+            _DYNAMIC_DASHBOARD_SHEETS = pd.read_excel(io.BytesIO(contents), sheet_name=None)
+            
+        # Build schema description
+        _DYNAMIC_DASHBOARD_SCHEMA = build_schema_description(_DYNAMIC_DASHBOARD_SHEETS)
+        
+        # Generate initial python code
+        print("[Dynamic] Generating code for schema...")
+        code = generate_initial_dashboard_code(_DYNAMIC_DASHBOARD_SCHEMA)
+        
+        # Execute and compile with retries
+        print("[Dynamic] Compiling and running code...")
+        result, final_code = run_code_with_retry(code, _DYNAMIC_DASHBOARD_SHEETS, _DYNAMIC_DASHBOARD_SCHEMA)
+        
+        _DYNAMIC_DASHBOARD_DATA = result
+        _DYNAMIC_DASHBOARD_CODE = final_code
+        try:
+            os.makedirs(".venv", exist_ok=True)
+            with open(os.path.join(".venv", "scratch_code.py"), "w", encoding="utf-8") as f:
+                f.write(final_code)
+        except Exception:
+            pass
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(422, f"Dynamic generation failed: {e}")
+        
+    return _DYNAMIC_DASHBOARD_DATA
+
+
+@app.post("/api/dynamic/command")
+async def dynamic_command(
+    req: DynamicCommandRequest,
+    sess: dict = Depends(require_session),
+):
+    global _DYNAMIC_DASHBOARD_DATA, _DYNAMIC_DASHBOARD_CODE, _DYNAMIC_DASHBOARD_SCHEMA, _DYNAMIC_DASHBOARD_SHEETS
+    
+    if not _DYNAMIC_DASHBOARD_SHEETS:
+        raise HTTPException(400, "No data source loaded. Please upload a dataset first.")
+        
+    if not req.message.strip():
+        raise HTTPException(400, "Command cannot be empty")
+        
+    try:
+        # Generate refined python code
+        print(f"[Dynamic] Refining code for request: {req.message}")
+        code = refine_dashboard_code(_DYNAMIC_DASHBOARD_CODE, req.message, _DYNAMIC_DASHBOARD_SCHEMA)
+        
+        # Run code
+        result, final_code = run_code_with_retry(code, _DYNAMIC_DASHBOARD_SHEETS, _DYNAMIC_DASHBOARD_SCHEMA)
+        
+        _DYNAMIC_DASHBOARD_DATA = result
+        _DYNAMIC_DASHBOARD_CODE = final_code
+        try:
+            os.makedirs(".venv", exist_ok=True)
+            with open(os.path.join(".venv", "scratch_code.py"), "w", encoding="utf-8") as f:
+                f.write(final_code)
+        except Exception:
+            pass
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(422, f"Refinement failed: {e}")
+        
+    return _DYNAMIC_DASHBOARD_DATA
+
+
+@app.post("/api/dynamic/db-load")
+async def dynamic_db_load(sess: dict = Depends(require_session)):
+    global _DYNAMIC_DASHBOARD_DATA, _DYNAMIC_DASHBOARD_CODE, _DYNAMIC_DASHBOARD_SCHEMA, _DYNAMIC_DASHBOARD_SHEETS
+    if not is_connected():
+        raise HTTPException(503, "Database is not connected")
+    if not db_has_data():
+        raise HTTPException(404, "No data in database. Upload an Excel file first.")
+        
+    try:
+        # Load sheets from PostgreSQL
+        _DYNAMIC_DASHBOARD_SHEETS = build_sheets_from_db()
+        if not _DYNAMIC_DASHBOARD_SHEETS:
+            raise HTTPException(404, "No data could be retrieved from database.")
+            
+        # Build schema description
+        _DYNAMIC_DASHBOARD_SCHEMA = build_schema_description(_DYNAMIC_DASHBOARD_SHEETS)
+        
+        # Generate initial python code
+        print("[Dynamic] Generating code for schema (from DB)...")
+        code = generate_initial_dashboard_code(_DYNAMIC_DASHBOARD_SCHEMA)
+        
+        # Execute and compile
+        print("[Dynamic] Compiling and running code (from DB)...")
+        result, final_code = run_code_with_retry(code, _DYNAMIC_DASHBOARD_SHEETS, _DYNAMIC_DASHBOARD_SCHEMA)
+        
+        _DYNAMIC_DASHBOARD_DATA = result
+        _DYNAMIC_DASHBOARD_CODE = final_code
+        try:
+            os.makedirs(".venv", exist_ok=True)
+            with open(os.path.join(".venv", "scratch_code.py"), "w", encoding="utf-8") as f:
+                f.write(final_code)
+        except Exception:
+            pass
+            
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(422, f"Dynamic DB load failed: {e}")
+        
+    return _DYNAMIC_DASHBOARD_DATA
+
+
+@app.get("/api/dynamic/status")
+async def dynamic_status(sess: dict = Depends(require_session)):
+    if not _DYNAMIC_DASHBOARD_DATA:
+        return {"loaded": False}
+    return {
+        "loaded": True,
+        "data": _DYNAMIC_DASHBOARD_DATA
+    }
+
+
+@app.post("/api/dynamic/clear")
+async def dynamic_clear(sess: dict = Depends(require_session)):
+    global _DYNAMIC_DASHBOARD_DATA, _DYNAMIC_DASHBOARD_CODE, _DYNAMIC_DASHBOARD_SCHEMA, _DYNAMIC_DASHBOARD_SHEETS
+    _DYNAMIC_DASHBOARD_DATA = {}
+    _DYNAMIC_DASHBOARD_CODE = ""
+    _DYNAMIC_DASHBOARD_SCHEMA = ""
+    _DYNAMIC_DASHBOARD_SHEETS = {}
+    return {"status": "ok"}

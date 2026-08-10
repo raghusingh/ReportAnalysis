@@ -91,6 +91,9 @@ export function DataSourceScreen() {
     try {
       await uploadFile(file);
       const dash = await get<DashboardData>("/dashboard");
+      if (!dash || Object.keys(dash).length === 0) {
+        throw new Error("No compatible project data found in workbook. Please ensure your file contains valid delivery data or switch to Universal AI mode.");
+      }
       setData(dash);
       const first = Object.keys(dash)[0];
       if (first) setAccount(first);

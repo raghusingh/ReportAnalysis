@@ -227,6 +227,7 @@ def load_dashboard_from_db() -> dict:
                 avg_v_val = round(sum(vels)/len(vels),1) if vels else None
 
                 sub_rag.append({
+                    "id":     pid,
                     "name":   PROJECT_META[pid]["name"],
                     "ov":     latest.get("status","N/A"),
                     "del":    latest.get("delivery_status","N/A"),
@@ -239,6 +240,38 @@ def load_dashboard_from_db() -> dict:
                     "vel":    avg_v_val,
                 })
 
+            # Per-project defect trends
+            def_by_project = []
+            for pid in pids:
+                proj_trend = []
+                for p in PERIOD_ORDER:
+                    sub = [r for r in qual_rows if r["project_id"] == pid and r["period"] == p]
+                    logged = sum(r["total_logged_defects"] or 0 for r in sub)
+                    if sub and logged > 0:
+                        proj_trend.append({
+                            "period": PERIOD_LABEL[p],
+                            "logged": logged,
+                            "closed": sum(r["total_closed_defects"] or 0 for r in sub),
+                            "prod":   sum(r["total_production_defects"] or 0 for r in sub),
+                        })
+                if proj_trend:
+                    def_by_project.append({
+                        "name":  PROJECT_META[pid]["name"],
+                        "trend": proj_trend,
+                    })
+
+            # Team trend
+            team_trend = []
+            for p in PERIOD_ORDER:
+                sub = [r for r in t_rows if r["period"] == p]
+                if sub:
+                    team_trend.append({
+                        "period": PERIOD_LABEL[p],
+                        "onsite": sum(r["onsite"] or 0 for r in sub),
+                        "offshore": sum(r["offshore"] or 0 for r in sub),
+                        "total": sum(r["total"] or 0 for r in sub)
+                    })
+
             result[acc][port] = {
                 "onsite":          onsite,
                 "offshore":        offshore,
@@ -247,7 +280,9 @@ def load_dashboard_from_db() -> dict:
                 "vel_trend":       vel_trend,
                 "vel_by_project":  vel_by_project,
                 "def_trend":       def_trend,
+                "def_by_project":  def_by_project,
                 "sub_rag":         sub_rag,
+                "team_trend":      team_trend,
             }
 
     return result

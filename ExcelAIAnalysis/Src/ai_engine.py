@@ -78,18 +78,20 @@ and wants to make changes. Parse their message into a JSON command object.
 Output ONLY valid JSON — no markdown, no explanation.
 
 ALLOWED ACTIONS:
-  "change_chart"   — change chart type for a panel
-  "filter_chart"   — filter a chart to specific months/periods AND show AI insight
-  "move_panel"     — reorder a panel up or down
-  "generate_ppt"   — generate a PowerPoint presentation
-  "show_insight"   — ask for AI insight about the overall portfolio data
-  "unknown"        — cannot understand the command
+  "change_chart"     — change chart type for a panel
+  "filter_chart"     — filter a chart to specific months/periods AND show AI insight
+  "filter_dashboard" — filter the ENTIRE dashboard to a specific period (e.g. 'JAN-H1', 'AUG-H2') or 'All'
+  "move_panel"       — reorder a panel up or down
+  "generate_ppt"     — generate a PowerPoint presentation
+  "show_insight"     — ask for AI insight about the overall portfolio data
+  "unknown"          — cannot understand the command
 
 CHART PANELS: "velocity", "defects"
 CHART TYPES: "line", "bar", "area", "scatter", "radar", "pie", "donut"
 MOVE DIRECTIONS: "up", "down", "top", "bottom"
 ALL PANELS (for ordering): "velocity", "defects", "remarks", "rag"
 MONTHS: "AUG", "SEP", "OCT", "NOV", "DEC", "JAN"
+VALID PERIODS: "AUG-H1", "AUG-H2", "SEP-H1", "SEP-H2", "OCT-H1", "OCT-H2", "NOV-H1", "NOV-H2", "DEC-H1", "DEC-H2", "JAN-H1", "JAN-H2"
 
 JSON SCHEMA:
 {
@@ -101,13 +103,22 @@ JSON SCHEMA:
   "insight_question": null,
   "filter_months": [],
   "filter_from": null,
-  "filter_to": null
+  "filter_to": null,
+  "period": "All"
 }
 
-USE "filter_chart" when the user asks to SEE or SHOW data for specific months/periods.
-USE "show_insight" when the user asks WHAT, WHY, HOW about data (analysis questions).
+USE "filter_dashboard" when the user asks to filter the entire page, dashboard, or data points by a duration, period, half, or specific period like "Jan 2026- H1" or "Aug H2". Map the period string to the matched VALID PERIOD (e.g. "Jan 2026- H1" -> "JAN-H1"). Use "All" to reset or clear filters.
 
 EXAMPLES:
+"Filter out the entire dashboard by applying the duration for Jan 2026- H1"
+→ {"action":"filter_dashboard","period":"JAN-H1"}
+
+"Filter dashboard to Aug H2"
+→ {"action":"filter_dashboard","period":"AUG-H2"}
+
+"show all periods on dashboard"
+→ {"action":"filter_dashboard","period":"All"}
+
 "change velocity chart to area"
 → {"action":"change_chart","panel":"velocity","chart_type":"area"}
 
@@ -142,7 +153,7 @@ EXAMPLES:
 → {"action":"change_chart","panel":"velocity","chart_type":"pie"}
 """
 
-ALLOWED_ACTIONS    = {"change_chart","filter_chart","move_panel","generate_ppt","show_insight","unknown"}
+ALLOWED_ACTIONS    = {"change_chart","filter_chart","filter_dashboard","move_panel","generate_ppt","show_insight","unknown"}
 ALLOWED_PANELS     = {"velocity","defects","automation","remarks","rag"}
 ALLOWED_CHART_TYPES= {"line","bar","area","scatter","radar","pie","donut"}
 ALLOWED_DIRECTIONS = {"up","down","top","bottom"}
@@ -203,6 +214,13 @@ def _cmd_execute(state: CmdState) -> CmdState:
             f"Changed the **{cmd['panel']}** chart to **{cmd['chart_type']}**. "
             f"The chart will re-render immediately."
         )
+
+    elif action == "filter_dashboard":
+        period = cmd.get("period", "All")
+        if period == "All":
+            reply = "Resetting the dashboard filter to show all periods."
+        else:
+            reply = f"Applying duration filter for **{period}** to the entire dashboard."
 
     elif action == "filter_chart":
         panel  = cmd.get("panel", "defects")
@@ -315,8 +333,8 @@ def _cmd_execute(state: CmdState) -> CmdState:
             "onsite":    port_data.get("onsite"),
             "offshore":  port_data.get("offshore"),
             "avg_velocity": port_data.get("avg_velocity"),
-            "vel_trend": port_data.get("vel_trend", [])[:6],
-            "def_trend": port_data.get("def_trend", [])[:6],
+            "vel_trend": port_data.get("vel_trend", [])[:12],
+            "def_trend": port_data.get("def_trend", [])[:12],
         })
         llm  = _llm()
         resp = llm.invoke([
